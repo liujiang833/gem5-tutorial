@@ -1,0 +1,3 @@
+[submodule "gem5-study"]
+	path = gem5-study
+	url = ../gem5-study/
