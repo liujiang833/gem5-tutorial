@@ -588,7 +588,7 @@ if (!tickEvent.scheduled()) {
 
 ### 0.4.2 配置脚本
 
-配置脚本位于 [`ch0/configs/arm_o3_simple.py`](configs/arm_o3_simple.py)。
+配置脚本位于 [`jl-tutorials/ch0/arm_o3_simple.py`](../gem5-study/jl-tutorials/ch0/arm_o3_simple.py)。
 
 使用 gem5 的 **stdlib**（标准库）组件：
 
@@ -638,13 +638,14 @@ simulator.run()
 
 ### 0.4.3 编译与运行
 
+> 可运行的配置脚本已归档在 gem5 仓库内的 `jl-tutorials/ch0/`（分支 `gem5-tutorial-dev`）。以下命令均假定**工作目录为 gem5 仓库根目录**（即本仓库的 `gem5-study/` 子模块）。
+
 ```bash
 # 1. 编译 gem5（仅首次需要，约 20-40 分钟）
-cd gem5-study
 scons build/ARM/gem5.opt -j$(nproc)
 
 # 2. 运行仿真
-./gem5-study/build/ARM/gem5.opt ch0/configs/arm_o3_simple.py
+./build/ARM/gem5.opt jl-tutorials/ch0/arm_o3_simple.py
 
 # 3. 查看统计结果
 less m5out/stats.txt
@@ -697,20 +698,20 @@ gem5 提供了丰富的 debug flag，可以输出仿真过程的详细追踪信�
 
 ```bash
 # 观察事件调度与执行
-./gem5-study/build/ARM/gem5.opt --debug-flags=Event \
-    ch0/configs/arm_o3_simple.py 2>&1 | head -100
+./build/ARM/gem5.opt --debug-flags=Event \
+    jl-tutorials/ch0/arm_o3_simple.py 2>&1 | head -100
 
 # 观察 O3CPU 各阶段的活动
-./gem5-study/build/ARM/gem5.opt --debug-flags=O3CPU \
-    ch0/configs/arm_o3_simple.py 2>&1 | head -200
+./build/ARM/gem5.opt --debug-flags=O3CPU \
+    jl-tutorials/ch0/arm_o3_simple.py 2>&1 | head -200
 
 # 观察取指过程
-./gem5-study/build/ARM/gem5.opt --debug-flags=Fetch \
-    ch0/configs/arm_o3_simple.py 2>&1 | head -200
+./build/ARM/gem5.opt --debug-flags=Fetch \
+    jl-tutorials/ch0/arm_o3_simple.py 2>&1 | head -200
 
 # 组合多个 flag
-./gem5-study/build/ARM/gem5.opt --debug-flags=Fetch,Decode,Rename \
-    ch0/configs/arm_o3_simple.py 2>&1 | head -500
+./build/ARM/gem5.opt --debug-flags=Fetch,Decode,Rename \
+    jl-tutorials/ch0/arm_o3_simple.py 2>&1 | head -500
 ```
 
 > **提示**：debug 输出量可能非常大。建议使用 `--debug-start=<tick>` 和 `--debug-end=<tick>` 限制输出范围，或重定向到文件后用 grep 过滤。

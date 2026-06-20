@@ -8,6 +8,8 @@ gem5 提供两套缓存/内存子系统：**Classic** 与 **Ruby**。Classic 用
 
 > **构建提示**：本仓库 `gem5-study/build_opts/ARM` 默认 `PROTOCOL="CHI"`，即 `scons build/ARM/gem5.opt` 直接得到 **CHI** 协议二进制（用于 2.4）。2.1–2.3 的示例使用 **MESI_Two_Level** 教学协议，需额外构建：`scons build/ARM_MESI_Two_Level/gem5.opt PROTOCOL=MESI_Two_Level`。
 
+> **运行约定**：可运行的配置脚本已归档在 gem5 仓库内的 `jl-tutorials/ch2/`（分支 `gem5-tutorial-dev`）。本章所有 `scons` / `./build/...` 命令均假定**工作目录为 gem5 仓库根目录**（即本仓库的 `gem5-study/` 子模块）。
+
 ---
 
 ## 2.1 Core 与 Ruby 的连接机制
@@ -185,12 +187,12 @@ recvTimingReq → makeRequest → insertRequest → issueRequest → mandatoryQu
 ruby_hit_callback ◀── hitCallback ◀── readCallback/writeCallback ◀┘
 ```
 
-**配套用例**：见 [`ch2/configs/ruby_mesi_two_level.py`](configs/ruby_mesi_two_level.py)。启用 `RubySequencer` 与 `ProtocolTrace` flag，即可追踪一次 load 从 CPU 进入 Ruby、经协议处理、再回调 CPU 的全过程：
+**配套用例**：见 [`jl-tutorials/ch2/ruby_mesi_two_level.py`](../gem5-study/jl-tutorials/ch2/ruby_mesi_two_level.py)。启用 `RubySequencer` 与 `ProtocolTrace` flag，即可追踪一次 load 从 CPU 进入 Ruby、经协议处理、再回调 CPU 的全过程：
 
 ```bash
-./gem5-study/build/ARM_MESI_Two_Level/gem5.opt \
+./build/ARM_MESI_Two_Level/gem5.opt \
     --debug-flags=RubySequencer,ProtocolTrace \
-    ch2/configs/ruby_mesi_two_level.py 2>&1 | head -200
+    jl-tutorials/ch2/ruby_mesi_two_level.py 2>&1 | head -200
 ```
 
 ---
@@ -362,8 +364,8 @@ action(fwm_sendFwdInvToSharersMinusRequestor, "fwm", desc="...") {
 **配套用例**：用多线程程序 + `--debug-flags=ProtocolTrace` 观察 MESI 状态转换：
 
 ```bash
-./gem5-study/build/ARM_MESI_Two_Level/gem5.opt --debug-flags=ProtocolTrace \
-    ch2/configs/ruby_mesi_two_level.py 2>&1 | grep -E "GETS|GETX|INV|Fwd"
+./build/ARM_MESI_Two_Level/gem5.opt --debug-flags=ProtocolTrace \
+    jl-tutorials/ch2/ruby_mesi_two_level.py 2>&1 | grep -E "GETS|GETX|INV|Fwd"
 ```
 
 ---
@@ -462,7 +464,7 @@ L2（LLC）与 L1 的包含关系直接影响有效容量与一致性实现：
 
 CHI 的 L2 控制器把这组策略显式参数化（见 2.4.2）。
 
-**配套用例**：见 [`ch2/configs/ruby_mesi_two_level.py`](configs/ruby_mesi_two_level.py)（L1 32KiB + L2 256KiB，单核）。运行后在 `stats.txt` 中关注：
+**配套用例**：见 [`jl-tutorials/ch2/ruby_mesi_two_level.py`](../gem5-study/jl-tutorials/ch2/ruby_mesi_two_level.py)（L1 32KiB + L2 256KiB，单核）。运行后在 `stats.txt` 中关注：
 
 ```bash
 grep -E "L1Cache.*m_demand_(hits|misses)|L2Cache.*m_demand_(hits|misses)" \
@@ -532,7 +534,7 @@ class L2CacheController(AbstractNode):
 
 gem5 v25.1 的 CHI stdlib **没有现成的共享 L2 层级**，需要自定义。做法很简单：复用同一批 CHI 节点，把"每核一个 L2"改成"全局唯一一个 L2"，并让所有核心 L1 的下游都指向它。
 
-**自定义层级**：[`ch2/configs/chi_shared_l2_hierarchy.py`](configs/chi_shared_l2_hierarchy.py) 中的 `PrivateL1SharedL2CacheHierarchy`。与私有版相比，结构差异仅此：
+**自定义层级**：[`jl-tutorials/ch2/chi_shared_l2_hierarchy.py`](../gem5-study/jl-tutorials/ch2/chi_shared_l2_hierarchy.py) 中的 `PrivateL1SharedL2CacheHierarchy`。与私有版相比，结构差异仅此：
 
 ```python
 # ★ 创建唯一的共享 L2（在 per-core 循环之外）
@@ -561,31 +563,31 @@ self.ruby_system.network.connectControllers(
 
 ### 2.4.4 工作负载与运行
 
-工作负载是一个静态链接、pthreads 多线程的整数 GEMM：[`ch2/configs/igemm.c`](configs/igemm.c)。i-k-j 循环顺序让内层对 B 做顺序流式访问，并让整个 B 在外层被反复复用。
+工作负载是一个静态链接、pthreads 多线程的整数 GEMM：[`jl-tutorials/ch2/igemm.c`](../gem5-study/jl-tutorials/ch2/igemm.c)。i-k-j 循环顺序让内层对 B 做顺序流式访问，并让整个 B 在外层被反复复用。
 
 gem5 SE 模式支持 pthreads：`pthread_create` 经 clone 系统调用映射到空闲的 thread context（即其他核心）。stdlib 的 `SimpleProcessor(num_cores=4)` + `SimpleBoard` 会自动为各核建立 thread context（这与 gem5 自带的 CHI 多核测试 [`tests/gem5/chi_protocol/configs/chi-with-isa.py`](../gem5-study/tests/gem5/chi_protocol/configs/chi-with-isa.py) 用的是同一套机制）。
 
-实验驱动脚本 [`ch2/configs/chi_l2_experiment.py`](configs/chi_l2_experiment.py) 用 `--l2-mode {shared,private}` 切换层级，并自动保证两者 L2 总容量一致。
+实验驱动脚本 [`jl-tutorials/ch2/chi_l2_experiment.py`](../gem5-study/jl-tutorials/ch2/chi_l2_experiment.py) 用 `--l2-mode {shared,private}` 切换层级，并自动保证两者 L2 总容量一致。
 
 ```bash
 # 0. 构建 CHI 版 gem5（ARM 默认即 CHI）
-cd gem5-study && scons build/ARM/gem5.opt -j$(nproc) && cd ..
+scons build/ARM/gem5.opt -j$(nproc)
 
 # 1. 交叉编译工作负载（静态 + pthread）
 aarch64-linux-gnu-gcc -O2 -static -pthread \
-    -DN=512 -DNTHREADS=4 ch2/configs/igemm.c -o ch2/configs/igemm
+    -DN=512 -DNTHREADS=4 jl-tutorials/ch2/igemm.c -o jl-tutorials/ch2/igemm
 
 # 2. 共享 L2：4×512KiB = 2MiB 共享
-./gem5-study/build/ARM/gem5.opt --outdir=m5out/shared \
-    ch2/configs/chi_l2_experiment.py \
+./build/ARM/gem5.opt --outdir=m5out/shared \
+    jl-tutorials/ch2/chi_l2_experiment.py \
     --l2-mode shared --num-cores 4 \
-    --l2-size-per-core 512KiB --binary ch2/configs/igemm
+    --l2-size-per-core 512KiB --binary jl-tutorials/ch2/igemm
 
 # 3. 私有 L2：每核 512KiB（总量同为 2MiB）
-./gem5-study/build/ARM/gem5.opt --outdir=m5out/private \
-    ch2/configs/chi_l2_experiment.py \
+./build/ARM/gem5.opt --outdir=m5out/private \
+    jl-tutorials/ch2/chi_l2_experiment.py \
     --l2-mode private --num-cores 4 \
-    --l2-size-per-core 512KiB --binary ch2/configs/igemm
+    --l2-size-per-core 512KiB --binary jl-tutorials/ch2/igemm
 ```
 
 > 矩阵规模较大，detailed 仿真可能需要数分钟到十几分钟。可先用 `-DN=256` 快速跑通流程，再放大到 512。
@@ -719,12 +721,12 @@ def create_network(options, ruby):
 
 ```bash
 # 注：Garnet/Mesh 经典脚本需 Ruby 协议二进制（如 MESI_Two_Level）
-./gem5-study/build/ARM_MESI_Two_Level/gem5.opt \
-    gem5-study/configs/example/se.py --ruby \
+./build/ARM_MESI_Two_Level/gem5.opt \
+    configs/example/se.py --ruby \
     --num-cpus=4 --cpu-type=TimingSimpleCPU \
     --network=garnet --topology=Mesh_XY --mesh-rows=2 \
     --link-latency=1 --router-latency=1 \
-    -c gem5-study/tests/.../threads   # 任意多线程 SE 程序
+    -c tests/.../threads   # 任意多线程 SE 程序
 
 # 把 --link-latency 调到 4，对比一致性消息延迟敏感的多线程负载性能
 ```
