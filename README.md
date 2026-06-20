@@ -121,7 +121,19 @@ Ruby 通过 SLICC（Specification Language for Implementing Cache Coherence）�
 
 **配套用例**：配置 L1 32KB + L2 256KB 两级缓存系统，运行 STREAM benchmark，调整 cache 容量观察 miss rate 变化。
 
-### 2.4 片上网络（NoC）
+### 2.4 多核共享 L2 的一致性与竞争分析
+
+多核系统中，私有 L1 与共享 L2（LLC）之间的一致性流量、L2 容量竞争与伪共享（false sharing）是性能分析的核心场景。本节以多核共享 L2 系统为对象，结合 Ruby 统计量进行量化分析。
+
+- 共享 L2 在 MESI_Two_Level 协议下的角色：目录（directory）与 LLC 的合一
+- 多核访问共享 L2 的一致性流量来源：cache-to-cache 传输、invalidation、writeback
+- L2 容量竞争：多核共享同一 L2 时的有效容量分摊与互相驱逐
+- 伪共享与真共享：同一 cache line 被多核读写时的状态颠簸（ping-pong）
+- 关键 Ruby 统计量：L2 命中/缺失分解、coherence 消息计数、平均访存延迟
+
+**配套用例**：搭建 4 核共享 L2 系统，分别运行"线程间数据独立"与"线程间频繁共享同一 cache line"两种工作负载，对比 L2 一致性流量、cache-to-cache 传输次数与整体性能，定位伪共享瓶颈。
+
+### 2.5 片上网络（NoC）
 
 缓存控制器之间的一致性消息通过片上网络传递。gem5 提供了 Simple Network 和 Garnet 两种网络模型。
 
