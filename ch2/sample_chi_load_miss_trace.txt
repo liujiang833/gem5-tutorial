@@ -1,0 +1,153 @@
+# ============================================================================
+#  CHI 协议 ProtocolTrace —— 一次 load miss 的完整下行/上行序列(人工品鉴版)
+# ============================================================================
+#
+#  来源:gem5 v25.1, PROTOCOL=CHI(Arm),单核 TIMING CPU,ARM ISA,SE 模式,
+#        负载 = 预编译静态 hello。
+#  配置脚本:gem5-study/jl-tutorials/ch2/chi_trace_demo.py
+#  原始 trace:ch2/m5out_trace/protocol_trace.txt(本文件是从中筛出的片段)
+#  缓存层级:PrivateL1PrivateL2CacheHierarchy
+#            L1I/L1D 32KiB/8-way,L2 256KiB/8-way(每核私有),单 HNF,单 SNF。
+#
+# ----------------------------------------------------------------------------
+#  ProtocolTrace 行格式(逐列):
+#
+#     <tick>  <version>  <MachineType>  <Event/Action>  <curState>><nextState>  [<addr>, line <lineAddr>]  <extra>
+#
+#     - tick        : 仿真时刻(本系统 1GHz,1000 tick = 1 cycle)
+#     - version     : 控制器实例号。本配置的映射(取自 config.json):
+#                       version 0 + "Cache"  = directory(HNF / Home Node,片上目录)
+#                       version 0 + "Memory" = memory_controller(SNF + 背后 DRAM)
+#                       version 1 + "Cache"  = L1 dcache
+#                       version 2 + "Cache"  = L1 icache
+#                       version 3 + "Cache"  = L2(私有)
+#     - MachineType : Seq=Sequencer(CPU↔Ruby 边界);Cache=CHI 缓存控制器;
+#                     Memory=CHI 内存控制器(SNF)。
+#     - Event/Action: SLICC 状态机里触发的事件或执行的动作
+#                     (如 ReadShared / SendReadShared / ReadNoSnp / CompData_*)。
+#     - curState>nextState : 该行地址在此控制器内的状态迁移。
+#                     CHI 稳定态:I(无效)/SC(Shared Clean)/UC(Unique Clean)/
+#                     UD(Unique Dirty)/RU(目录侧 remote-unique)等;
+#                     BUSY_BLKD / BUSY_INTR 为瞬态(等数据 / 等 ack)。
+#     - [addr, line lineAddr] : 访问的字节地址 与 其所属 64B 缓存行地址。
+#
+# ----------------------------------------------------------------------------
+#  所选缓存行:line 0x77e80(一次普通数据 LD,首次访问 → 全程 miss 到 DRAM)
+#  时间窗:tick 122000 → 213000,共 91 cycles(与 Seq 的 "Done ... 91 cycles" 吻合)。
+#
+#  一句话路径:
+#    CPU LD → L1d miss/ReadShared → L2 miss/ReadShared → HNF miss/ReadNoSnp(DMT)
+#           → SNF 读 DRAM → MemoryData → CompData 逐级上行回填 → CPU 拿到数据。
+# ============================================================================
+
+
+# ---- [1] CPU 发起 LD;请求在 Sequencer 进入 Ruby ----
+         122000   0        Seq               Begin       >       [0x77e80, line 0x77e80] LD
+#   ↑ Sequencer 收到 CPU 的 load(字节地址 0x77e80,行 0x77e80),开始计时。
+
+# ---- [2] L1 dcache(v1):miss,向下游(L2)发 ReadShared ----
+         123000   1      Cache     AllocSeqRequest      I>I      [0x77e80, line 0x77e80]
+         123000   1      Cache                Load      I>BUSY_BLKD [0x77e80, line 0x77e80]
+         123000   1      Cache        TagArrayRead BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         123000   1      Cache      SendReadShared BUSY_BLKD>BUSY_INTR [0x77e80, line 0x77e80]
+#   ↑ L1d 当前状态 I(不在缓存)→ Load 事件 → 查 tag(miss)→ 发出 CHI ReadShared 请求,
+#     进入瞬态 BUSY_INTR(已发请求,等数据)。这是“下行请求”的第 1 跳:L1→L2。
+
+# ---- [3] L2(v3):同样 miss,继续向下游(HNF)发 ReadShared ----
+         128000   3      Cache        AllocRequest      I>I      [0x77e80, line 0x77e80]
+         128000   3      Cache          ReadShared      I>BUSY_BLKD [0x77e80, line 0x77e80]
+         128000   3      Cache        TagArrayRead BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         130000   3      Cache        ReadMissPipe BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         130000   3      Cache      SendReadShared BUSY_BLKD>BUSY_INTR [0x77e80, line 0x77e80]
+#   ↑ L2 收到来自 L1 的 ReadShared(ReadShared 事件)→ tag miss(ReadMissPipe)→
+#     再发 ReadShared 给 HNF。下行请求第 2 跳:L2→HNF。
+
+# ---- [4] HNF / directory(v0):miss,转成 ReadNoSnp 向 SNF 取数(DMT 直传) ----
+         135000   0      Cache        AllocRequest      I>I      [0x77e80, line 0x77e80]
+         135000   0      Cache          ReadShared      I>BUSY_BLKD [0x77e80, line 0x77e80]
+         135000   0      Cache        TagArrayRead BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         136000   0      Cache        ReadMissPipe BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         136000   0      Cache         WaitCompAck BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         136000   0      Cache    SendReadNoSnpDMT BUSY_BLKD>BUSY_INTR [0x77e80, line 0x77e80]
+#   ↑ HNF(片上目录)也没有该行(目录 miss)→ 发出 CHI ReadNoSnp(DMT = Direct Memory
+#     Transfer,让 SNF 把数据直接送回请求方)给 SNF。下行请求第 3 跳:HNF→SNF。
+#     WaitCompAck 表示 HNF 之后还要等请求方的 CompAck 完成事务。
+
+# ---- [5] SNF / memory_controller(v0 Memory):读 DRAM ----
+         141000   0     Memory       CheckAllocTBE  READY>READY  [0x77e80, line 0x77e80]
+         141000   0     Memory           ReadNoSnp  READY>READING_MEM [0x77e80, line 0x77e80]
+         141000   0     MemoryTrigger_SendMemoryRead READING_MEM>READING_MEM [0x77e80, line 0x77e80]
+#   ↑ SNF 收到 ReadNoSnp → 分配 TBE → 进入 READING_MEM 并向背后的 DDR4 发出实际的读命令。
+#     这是请求真正落到“片外 DRAM”的地方。
+
+# ---- [6] DRAM 返回数据;SNF 把数据打到网络上(上行数据起点) ----
+         195000   0     Memory          MemoryData READING_MEM>SENDING_NET_DATA [0x77e80, line 0x77e80]
+         196000   0     Memory        Trigger_Send SENDING_NET_DATA>SENDING_NET_DATA [0x77e80, line 0x77e80]
+         196000   0     Memory    Trigger_SendDone SENDING_NET_DATA>READY  [0x77e80, line 0x77e80]
+#   ↑ tick 141000→195000 = 54000 tick(54 cycle)是 DRAM 访问延迟。MemoryData 表示
+#     DRAM 数据就绪,SNF 发出 CompData(数据响应)送回。SNF 状态回到 READY。
+
+# ---- [7] HNF(v0):收到 CompData_UC,回填目录,转发数据给 L2 ----
+         200000   3      Cache         CompData_UC BUSY_INTR>BUSY_BLKD [0x77e80, line 0x77e80]
+         200000   3      Cache         SendCompAck BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         204000   3      Cache         CompData_UC BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         204000   3      Cache         WaitCompAck BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         204000   3      Cache        SendCompData BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         204000   3      Cache             TX_Data BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         205000   0      Cache             CompAck BUSY_INTR>BUSY_INTR [0x77e80, line 0x77e80]
+         205000   0      Cache      CheckCacheFill BUSY_INTR>BUSY_INTR [0x77e80, line 0x77e80]
+         205000   0      Cache       TagArrayWrite BUSY_INTR>BUSY_INTR [0x77e80, line 0x77e80]
+         205000   0      Cache               Final BUSY_INTR>RU     [0x77e80, line 0x77e80]
+         205000   3      Cache             TX_Data BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+#   ↑ 注意:v3=L2、v0=HNF 的行交织在一起。
+#     - 200000/204000 (v3) :L2 收到 SNF 直传来的 CompData_UC(DMT),并向 HNF 回 CompAck,
+#       同时把数据 SendCompData / TX_Data 继续上行给 L1。
+#     - 205000 (v0):HNF 收到 CompAck,完成事务,把目录项写成 RU(remote-unique,
+#       该行现由片上某缓存独占持有),Final 进入稳定态。上行数据第 2 跳:L2→L1。
+
+# ---- [8] L1 dcache(v1):收到 CompData_SC,回填 L1,事务完成,CPU 拿到数据 ----
+         209000   1      Cache         CompData_SC BUSY_INTR>BUSY_BLKD [0x77e80, line 0x77e80]
+         209000   1      Cache         SendCompAck BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         213000   0        Seq                Done       >       [0x77e80, line 0x77e80] 91 cycles
+         213000   1      Cache         CompData_SC BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         213000   1      Cache      CheckCacheFill BUSY_BLKD>BUSY_INTR [0x77e80, line 0x77e80]
+         213000   1      Cache            FillPipe BUSY_INTR>BUSY_INTR [0x77e80, line 0x77e80]
+         213000   1      CacheDataArrayWriteOnFill BUSY_INTR>BUSY_INTR [0x77e80, line 0x77e80]
+         213000   1      Cache       TagArrayWrite BUSY_INTR>BUSY_INTR [0x77e80, line 0x77e80]
+         213000   1      Cache               Final BUSY_INTR>SC     [0x77e80, line 0x77e80]
+#   ↑ L1d 收到 CompData_SC(Shared Clean 数据)→ 回 CompAck → 把数据写进 data array
+#     (DataArrayWriteOnFill)、写 tag → Final 落到稳定态 SC。
+#     同一 tick 213000 的 Seq "Done ... 91 cycles" 表示这次 load 从发起到完成共 91 cycle,
+#     CPU 此刻拿到数据。至此“下行请求 + 上行数据”整条链路闭合。
+
+# ---- [9] HNF(v0):收尾,目录项 Final 落到 RU(见上 205000)----
+#     (已在 [7] 体现,HNF 在 205000 即 Final>RU。)
+
+
+# ============================================================================
+#  对照组:同一行 0x77e80 在 992000 的再次 LD —— 此时已在 L1d,直接命中,仅 2 cycle
+# ============================================================================
+         992000   0        Seq               Begin       >       [0x77e80, line 0x77e80] LD
+         993000   1      Cache                Load     UD>BUSY_BLKD [0x77e80, line 0x77e80]
+         993000   1      Cache        TagArrayRead BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         993000   1      Cache       DataArrayRead BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         994000   0        Seq                Done       >       [0x77e80, line 0x77e80] 2 cycles
+         994000   1      Cache             LoadHit BUSY_BLKD>BUSY_BLKD [0x77e80, line 0x77e80]
+         994000   1      Cache               Final BUSY_BLKD>UD     [0x77e80, line 0x77e80]
+#   ↑ 该行此时在 L1d 处于 UD(本核早先 store 过,Unique Dirty)。Load 直接 TagArrayRead +
+#     DataArrayRead → LoadHit,无任何下行请求。91 cycle vs 2 cycle,即一次 DRAM miss 的代价。
+#
+# ----------------------------------------------------------------------------
+#  CHI 事件与“L1→ReadShared→L2→HNF→ReadNoSnp→SNF→DRAM→CompData 返回”对应表:
+#
+#    步骤            trace 中的事件/动作               对应链路位置
+#    --------------  -------------------------------  -----------------------
+#    L1 miss         Load / SendReadShared (v1)       L1d 发请求(下行第1跳)
+#    →L2             ReadShared / SendReadShared (v3) L2 miss,转发(下行第2跳)
+#    →HNF            ReadShared / SendReadNoSnpDMT(v0)HNF 目录 miss,转 ReadNoSnp(下行第3跳)
+#    →SNF→DRAM       ReadNoSnp / Trigger_SendMemoryRead (Memory v0)  SNF 读 DRAM
+#    DRAM 返回        MemoryData (Memory v0)           DRAM 数据就绪(上行起点)
+#    CompData 上行    CompData_UC(v3)/SendCompData     SNF→L2→L1 逐级回数据
+#    CompData 到 L1   CompData_SC (v1) + DataArrayWriteOnFill  L1 回填,CPU 拿到数据
+#    事务收尾         CompAck / Final>RU(v0)、Final>SC(v1)  目录与 L1 落稳定态
+# ============================================================================

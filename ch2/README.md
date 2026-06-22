@@ -2,7 +2,7 @@
 
 gem5 提供两套缓存/内存子系统：**Classic** 与 **Ruby**。Classic 用一组通用的 `Cache` SimObject 拼装层级，一致性由总线 snooping 隐式完成，适合快速搭建；**Ruby** 则把缓存一致性协议作为"一等公民"——协议用专门的领域语言 **SLICC** 描述，编译成 cycle 级的状态机，可以精确建模 cache-to-cache 传输、目录、invalidation、片上网络等多核行为。研究多核访存与一致性时，Ruby 是必需的工具。
 
-本章自底向上分析 Ruby：先看一次访存请求如何从 Core 进入 Ruby（2.1），再看协议状态机如何建模（2.2），然后是缓存的实例化与配置（2.3）。在此基础上，**2.4 以 ARM 的 CHI 协议为例，用一个多线程整数矩阵乘法（igemm）量化"共享 L2 相对私有 L2"对 DDR 带宽的节省**；最后分析承载一致性消息的片上网络（2.5）。
+本章自底向上分析 Ruby：先看一次访存请求如何从 Core 进入 Ruby（2.1），再看 Ruby 的两种访存建模——**functional（只保证正确性）与 timing/performance（cycle 级状态机）**，以及协议状态机如何工作（2.2），然后是缓存的实例化与配置（2.3）。在此基础上，**2.4 以 ARM 的 CHI 协议为例，用一个多线程整数矩阵乘法（igemm）量化"共享 L2 相对私有 L2"对 DDR 带宽的节省**；最后分析承载一致性消息的片上网络（2.5）。
 
 > 本章所有源码引用基于 **gem5 v25.1**，路径相对仓库根目录的 `gem5-study/` 子模块。
 
@@ -195,11 +195,189 @@ ruby_hit_callback ◀── hitCallback ◀── readCallback/writeCallback ◀
     jl-tutorials/ch2/ruby_mesi_two_level.py 2>&1 | head -200
 ```
 
+### 2.1.6 Core↔L1 的访存端口带宽：2 load / 1 store
+
+2.1.1–2.1.5 描述的是**一次**请求如何在 Ruby 里走完闭环；但"每周期能有几个 load/几个 store 进入 L1"这个**端口带宽**问题，答案不在 Ruby——它在 **CPU 上游的 Load/Store Queue（LSQ）**里。很多真实处理器是"**2 load + 1 store**/cycle"的配置（两个读端口、一个写端口），gem5 用 O3 CPU 的两个独立参数表达：
+
+**源码位置**：[`src/cpu/o3/BaseO3CPU.py:75-78`](../gem5-study/src/cpu/o3/BaseO3CPU.py)
+
+```python
+cacheStorePorts = Param.Unsigned(200, "Cache Ports. Constrains stores only.")
+cacheLoadPorts  = Param.Unsigned(200, "Cache Ports. Constrains loads only.")
+```
+
+LSQ 每周期用两个独立计数器分别给 load 与 store 计端口，端口耗尽的访存被挡在 LSQ、下一周期重发，`Packet` 根本不会进入 Ruby：
+
+**源码位置**：[`src/cpu/o3/lsq.cc:244-265`](../gem5-study/src/cpu/o3/lsq.cc)
+
+```cpp
+bool LSQ::cachePortAvailable(bool is_load) const {
+    if (is_load) return usedLoadPorts  < cacheLoadPorts;   // load 端口预算
+    else         return usedStorePorts < cacheStorePorts;  // store 端口预算（彼此独立）
+}
+void LSQ::cachePortBusy(bool is_load) {
+    if (is_load) usedLoadPorts++; else usedStorePorts++;
+}
+// 每个 tick 清零，重新计这一拍能发几个 load / 几个 store（lsq.cc:228-229）
+void LSQ::tick() { ... usedLoadPorts = 0; usedStorePorts = 0; }
+```
+
+于是"2 load / 1 store"就是：
+
+```python
+cpu.cacheLoadPorts  = 2     # 每周期最多 2 个 load 发往 L1 dcache port
+cpu.cacheStorePorts = 1     # 每周期最多 1 个 store
+```
+
+**这道闸在 Ruby 上游**。把它和 2.1.2–2.1.4 的 Sequencer/CacheMemory 限制并排，就能看清 Core↔L1 流控的分工：
+
+```
+LSQ（2 load / 1 store 端口在此限流，区分读写）
+   │  cachePortAvailable() 通过后，才发 Packet
+   ▼
+RubyPort/Sequencer  ← Ruby 从这里开始，只看到被 LSQ 限过流的单一请求流
+   │  max_outstanding_requests=16（统一在途上限，不区分读写）
+   ▼
+L1 CacheMemory  ← dataArrayBanks/tagArrayBanks + resourceStalls（建 bank 冲突，仍不区分读写端口）
+```
+
+| 层 | 旋钮 | 是否区分 load/store |
+|---|---|---|
+| **CPU / LSQ** | `cacheLoadPorts` / `cacheStorePorts` | **是**——这是唯一能表达"2 取 1 存"非对称端口的地方 |
+| Ruby / Sequencer | `max_outstanding_requests`（默认 16） | 否，统一在途上限 |
+| Ruby / CacheMemory | `dataArrayBanks` / `tagArrayBanks` + `resourceStalls` | 否，按 bank 冲突建模 |
+
+**两个前提**：
+
+1. **必须用 O3 CPU。** `TimingSimpleCPU`（顺序单发射）没有 LSQ 端口模型，设 `cacheLoadPorts` 无效。建模 2L/1S 需把核换成 O3。
+2. **默认 200 ≈ 不限。** gem5 默认不建模端口瓶颈；要"2 load 1 store"必须显式改小这两个值。
+
+> Ruby 自身**无法**表达读写非对称端口——`CacheMemory` 的 bank 模型只建 bank 冲突、不分读写。因此"2 load / 1 store"必须由 O3 LSQ 承担，它正是 Core↔L1 流控里属于 **CPU 侧、且比 Sequencer 统一在途上限更细**的那一半。
+
+**配套用例**：用 stdlib O3 核搭 4 核系统，把每个底层 core 的端口设成 2 load / 1 store（其余沿用 2.4 的 CHI 共享 L2），即可在 `stats.txt` 里观察因 load 端口耗尽导致的重发（`system.cpu*.lsq0.blockedByCache` 等）：
+
+```python
+from gem5.components.processors.simple_processor import SimpleProcessor
+from gem5.components.processors.cpu_types import CPUTypes
+from gem5.isas import ISA
+
+processor = SimpleProcessor(cpu_type=CPUTypes.O3, num_cores=4, isa=ISA.ARM)
+for core in processor.get_cores():
+    core.core.cacheLoadPorts  = 2     # core.core 即底层 BaseO3CPU SimObject
+    core.core.cacheStorePorts = 1
+```
+
+> 把端口放宽（如 4 load / 2 store）再跑同一负载，对比 `numCycles` 与 LSQ 阻塞计数，即可量化 L1 访存端口对这条流水线的影响。
+
 ---
 
-## 2.2 Ruby 的性能建模机制：SLICC 协议与状态机
+## 2.2 Ruby 的两种访存建模：functional 与 timing(performance)
 
-### 2.2.1 SLICC 的核心概念
+gem5（不止 Ruby）对每一次访存都区分两条语义独立的路径：
+
+- **timing（性能/performance）建模**：cycle 级，建模真实延迟与竞争。这正是 2.1 走过的 `recvTimingReq → makeRequest → mandatoryQueue → SLICC 状态机` 路径，本节 2.2.3 起会展开它背后的 SLICC 状态机。
+- **functional（功能）建模**：只保证**数据正确性**，瞬时完成、不消耗仿真时间、不经过协议状态机。用于：SE 模式把二进制载入内存、`m5` 伪指令、远程 GDB/调试器读内存、checkpoint 存取、KVM 同步等"需要立刻拿到/写入正确数据、但不计时"的场合。
+
+### 2.2.1 三个入口与 `access_backing_store`
+
+三条路径都从同一个 `RubyPort` 进入，是 `recvTimingReq()`（2.1.2）的兄弟方法：
+
+| 入口 | 路径 | 用途 |
+|---|---|---|
+| `recvTimingReq()` | timing | 正常的 cycle 级仿真 |
+| `recvFunctional()` | functional | 瞬时读/写正确数据，不计时 |
+| `recvAtomic()` | atomic | 仅 `atomic_noncaching` 模式可用，caching 模式下 Ruby 直接 panic |
+
+**源码位置**：[`src/mem/ruby/system/RubyPort.cc:414`](../gem5-study/src/mem/ruby/system/RubyPort.cc)（`recvFunctional`）、[`RubyPort.cc:344`](../gem5-study/src/mem/ruby/system/RubyPort.cc)（`recvAtomic`，开头即断言 `bypassCaches()`）
+
+一个关键开关决定"功能数据到底存在哪"——`RubySystem.access_backing_store`：
+
+**源码位置**：[`src/mem/ruby/system/RubySystem.py:55-59`](../gem5-study/src/mem/ruby/system/RubySystem.py)
+
+```python
+access_backing_store = Param.Bool(
+    False,
+    "Use phys_mem as the functional store and only use ruby for timing.",
+)
+```
+
+- `access_backing_store = True`：另设一块 `phys_mem`（`SimpleMemory`）作为**唯一权威数据副本**，Ruby 的缓存**只建模 timing**，其 SLICC `DataBlock` 不参与功能正确性。此时 functional 访问直接打到 `phys_mem`：
+
+  **源码位置**：[`src/mem/ruby/system/RubyPort.cc:441-446`](../gem5-study/src/mem/ruby/system/RubyPort.cc)
+  ```cpp
+  if (access_backing_store) {
+      // The attached physmem contains the official version of data.
+      rs->getPhysMem()->functionalAccess(pkt);
+  } else {
+      // 在 Ruby 缓存层级中搜索/更新真实数据
+      if (pkt->isRead())  accessSucceeded = rs->functionalRead(pkt);
+      else if (pkt->isWrite()) accessSucceeded = rs->functionalWrite(pkt);
+  }
+  ```
+
+- `access_backing_store = False`（默认，2.4 的 CHI 实验即此）：真实数据就**散落在各控制器的 SLICC `DataBlock` 里**，functional 访问必须在分布式状态中找出最新副本——见 2.2.2。
+
+> 一句话区分：**timing 建模回答"这次访存要花多少周期"，functional 建模回答"这次访存读到/写下的字节是什么"。** `access_backing_store` 决定后者的数据是托管在独立 backing store，还是就用 Ruby 缓存里的 `DataBlock`。
+
+### 2.2.2 functional 访问：在分布式状态中找最新副本
+
+`access_backing_store=False` 时，一行数据可能同时存在于多个 L1/L2/目录，或正躺在网络里、消息缓冲里传输中。一次 functional **读**必须在这些副本里挑出唯一最新的那份；一次 functional **写**则必须更新**所有**副本以维持一致。
+
+`RubySystem::simpleFunctionalRead()` 先遍历同一网络内的所有控制器，按 `AccessPermission` 给副本分类，再按优先级取数：
+
+**源码位置**：[`src/mem/ruby/system/RubySystem.cc:516-655`](../gem5-study/src/mem/ruby/system/RubySystem.cc)
+
+```cpp
+for (auto& cntrl : netCntrls[request_net_id]) {
+    access_perm = cntrl->getAccessPermission(line_address);
+    // 统计 Read_Only / Read_Write / Busy / Maybe_Stale / Backing_Store / Invalid 各有几份
+}
+
+// 取数优先级：
+// ① 全网仅 backing store 有 → 读它（Broadcast/Snoop 协议下内存可能是唯一副本）
+// ② 有 RW 或 RO 副本 → 优先读 RW（最可能是 dirty 的那份），否则读任一 RO
+//    （>1 份 RW 会 warn：理论上同一行至多一个写者）
+// ③ 否则若有 Busy/Maybe_Stale → 数据正在途中：
+//      依次查各控制器的消息缓冲 functionalReadBuffers()、再查网络 network->functionalRead()，
+//      最后回退到 Maybe_Stale 的控制器（说明它其实是最新的，只在等一个无数据的 Ack）
+```
+
+这里的 `AccessPermission` 正是每个 SLICC 状态在 `state_declaration` 里标注的那个字段（回看 2.2.4 的 `M=Read_Write`、`S/E=Read_Only`、瞬态=`Busy`，以及 2.2.5 L2 的 `MT=Maybe_Stale`）——**它把协议状态翻译成"这份副本能不能作为功能数据来源"**：
+
+**源码位置**：[`src/mem/ruby/protocol/RubySlicc_Exports.sm:100-124`](../gem5-study/src/mem/ruby/protocol/RubySlicc_Exports.sm)
+
+```
+enumeration(AccessPermission, default="AccessPermission_NotPresent") {
+  Read_Only;   Read_Write;          // 可作为功能读来源
+  Maybe_Stale;                      // 可能陈旧，需先查在途消息
+  Backing_Store;                    // Broadcast/Snoop 下的内存副本
+  Invalid;  NotPresent;  Busy;      // 不可直接读
+}
+```
+
+而 functional **写**则相反——它要"广播"到每一处副本，并统计改了多少份：
+
+**源码位置**：[`src/mem/ruby/system/RubySystem.cc:759-799`](../gem5-study/src/mem/ruby/system/RubySystem.cc)
+
+```cpp
+for (auto& cntrl : netCntrls[request_net_id]) {
+    num_functional_writes += cntrl->functionalWriteBuffers(pkt);     // 在途消息
+    if (有效副本) num_functional_writes += cntrl->functionalWrite(line_addr, pkt); // 缓存副本
+    if (cntrl->getCPUSequencer()) ... // 还有 sequencer 里待处理的请求
+}
+for (auto& network : m_networks)
+    num_functional_writes += network->functionalWrite(pkt);          // 网络里的消息
+```
+
+> **读 vs 写的不对称**正是分布式一致性状态的体现：读只需找**一份**最新的（按权限择优），写必须命中**所有**副本（缓存 + 在途消息 + sequencer），否则会留下不一致的陈旧数据。
+
+**配套观察**：用 `--debug-flags=RubySystem` 可看到 `Functional Read/Write request for ...` 与命中的副本类型；SE 模式加载静态二进制、以及 `m5` 伪指令的内存读写，走的都是这条 functional 路径。
+
+---
+
+下面 2.2.3–2.2.5 转入 **timing/performance** 一侧：协议状态机如何用 SLICC 描述、并在 cycle 级驱动 2.1 的请求。
+
+### 2.2.3 SLICC 的核心概念
 
 **SLICC**（Specification Language for Implementing Cache Coherence）用四个要素描述一个一致性协议：
 
@@ -220,7 +398,7 @@ SLICC 文件（`.sm`）经 SLICC 编译器生成 C++ 状态机类（如 `MESI_Tw
 - `MESI_Two_Level-dir.sm` —— 内存侧目录
 - `MESI_Two_Level-msg.sm` —— 消息类型定义
 
-### 2.2.2 L1 状态机
+### 2.2.4 L1 状态机
 
 L1 的稳定状态就是经典的 MESI，外加若干瞬态状态：
 
@@ -276,7 +454,7 @@ action(a_issueGETS, "a", desc="Issue GETS") {
 }
 ```
 
-### 2.2.3 L2 状态机：共享 LLC 兼目录
+### 2.2.5 L2 状态机：共享 LLC 兼目录
 
 在 MESI_Two_Level 中，**L2 既是共享的 LLC，又充当片上目录**——它在每个缓存行的 entry 里记录 Sharers（共享者集合）与 Exclusive（独占者）：
 
@@ -633,10 +811,61 @@ echo "== private =="; grep -E "dramBytesRead|dramBytesWritten|busUtil " m5out/pr
 共享 L2 并非只有好处。多核共用同一 L2 时还要权衡：
 
 - **容量竞争**：若各线程工作集互不复用，它们会在共享 L2 里相互驱逐，有效容量被稀释。
-- **伪共享（false sharing）**：不同核心写同一缓存行的不同字节，会触发反复的 invalidation 与 cache-to-cache 传输（2.2.3 的 `fwm_sendFwdInvToSharers...` / `b_forwardRequestToExclusive` 路径），即使逻辑上无数据依赖。igemm 中 C 按行划分、缓存行不跨线程边界（512 列 ×4 B 整行对齐），基本规避了伪共享；若按列或分块不对齐，则会观察到一致性流量飙升。
+- **伪共享（false sharing）**：不同核心写同一缓存行的不同字节，会触发反复的 invalidation 与 cache-to-cache 传输（2.2.5 的 `fwm_sendFwdInvToSharers...` / `b_forwardRequestToExclusive` 路径），即使逻辑上无数据依赖。igemm 中 C 按行划分、缓存行不跨线程边界（512 列 ×4 B 整行对齐），基本规避了伪共享；若按列或分块不对齐，则会观察到一致性流量飙升。
 - **访问端口/bank 争用**：单一共享 L2 的端口成为 4 核的串行化点，可通过多 bank（CHI 中即多个 L2/HNF 节点 + 地址交织）缓解。
 
 这些权衡正是片上网络（NoC）要承载和调度的——下一节展开。
+
+### 2.4.7 实测：一次 load miss 在 CHI 节点间的全链路 trace
+
+2.4.1–2.4.6 量化了"共享省了多少带宽"，但那些数字背后的**请求到底怎么在 CHI 节点间流动**，最好的方式是直接看一条真实的 `ProtocolTrace`。本节用一个**单核、最小**的 CHI 配置（便于 trace 干净可读）跑预编译的 `hello`，抓取**一次首访 load 从 L1 缺失一路打到 DRAM、再逐级回填**的完整序列。
+
+**配套配置**：[`jl-tutorials/ch2/chi_trace_demo.py`](../gem5-study/jl-tutorials/ch2/chi_trace_demo.py)（单核 TIMING + `PrivateL1PrivateL2CacheHierarchy`，L1 32KiB / L2 256KiB）。运行：
+
+```bash
+./build/ARM/gem5.opt --outdir=m5out/trace \
+    --debug-flags=ProtocolTrace --debug-file=protocol_trace.txt \
+    jl-tutorials/ch2/chi_trace_demo.py
+```
+
+ProtocolTrace 每行的格式与机器辨认方式：
+
+```
+<tick>  <version>  <MachineType>  <Event/Action>  <curState>><nextState>  [<addr>, line <lineAddr>]
+```
+机器**不打 "L1/L2/HNF" 字样**，靠 `version` 列辨认（取自 `config.json`）：`v1=L1d`、`v2=L1i`、`v3=L2`、`v0+Cache=HNF/directory`、`v0+Memory=SNF/内存`。
+
+下面是从中筛出的 **line 0x77e80**（一次普通数据 LD，全程 miss 到 DRAM，共 91 cycle）的核心序列（完整逐行注释见 [`ch2/sample_chi_load_miss_trace.txt`](./sample_chi_load_miss_trace.txt)）：
+
+```
+122000  0  Seq    Begin                >          [line 0x77e80] LD     # CPU 发起 load
+123000  1  Cache  AllocSeqRequest      I>I        [line 0x77e80]        # ① seqInPort 接住→先分配 TBE
+123000  1  Cache  Load                 I>BUSY_BLKD [line 0x77e80]       # ② reqRdyPort 触发 Load；起始 I = miss
+123000  1  Cache  TagArrayRead         BUSY_BLKD>… [line 0x77e80]       #    查 CacheMemory（一次 tag 访问）
+123000  1  Cache  SendReadShared       BUSY_BLKD>BUSY_INTR              # ↓下行第1跳 L1d→L2
+130000  3  Cache  ReadShared/ReadMissPipe  I>BUSY_BLKD                  #    L2 也 miss
+130000  3  Cache  SendReadShared       BUSY_BLKD>BUSY_INTR              # ↓下行第2跳 L2→HNF
+136000  0  Cache  ReadShared/ReadMissPipe  I>BUSY_BLKD                  #    HNF 目录 miss
+136000  0  Cache  SendReadNoSnpDMT     BUSY_BLKD>BUSY_INTR              # ↓下行第3跳 HNF→SNF（仅 is_HN 发 ReadNoSnp）
+141000  0  Memory ReadNoSnp            READY>READING_MEM                #    SNF 向 DDR4 发读命令
+195000  0  Memory MemoryData           READING_MEM>SENDING_NET_DATA     # ↑54 cycle 后 DRAM 数据就绪（片外代价）
+204000  3  Cache  CompData_UC/SendCompData/TX_Data                     # ↑上行：SNF 直传 L2，再转发 L1
+205000  0  Cache  Final                BUSY_INTR>RU   [line 0x77e80]    #    HNF 仅记账，目录落 RU（不缓存数据）
+209000  1  Cache  CompData_SC          BUSY_INTR>BUSY_BLKD              # ↑数据到 L1d
+213000  1  Cache  DataArrayWriteOnFill BUSY_INTR>…    [line 0x77e80]    #    把数据写进 L1 的 data array
+213000  1  Cache  Final                BUSY_INTR>SC   [line 0x77e80]    #    L1d 落稳定态 SC
+213000  0  Seq    Done                 >          [line 0x77e80] 91 cycles  # CPU 拿到数据
+```
+
+这条 trace 把前几节的机制逐一坐实：
+
+1. **miss 不是被"判断"的，起始状态 `I` 就是 miss**（第 123000 行 `Load I>BUSY_BLKD`）——全程没有 "MISS" 字样。这正是 2.2.2 讲的：请求进来时 `cache.lookup()` 查无此行 → `getState` 返回 `I` → `(I, Load)` 这一格即 miss 转换。
+2. **两段式接收**：`AllocSeqRequest`（`seqInPort` 接住请求、先分配 TBE）→ 才 `Load`（`reqRdyPort` 触发真正事件）——即 2.1 末尾讨论的 Sequencer→mandatoryQueue→`seqInPort`→`reqRdyPort` 入口。
+3. **三跳下行同形**：L1d/L2/HNF 的 miss 段都是 `I>BUSY_BLKD → TagArrayRead → Send…`，因为它们是**同一个生成类 `Cache_Controller` 的不同实例**（2.4.2、L1 I/D 各一实例）。
+4. **只有 HNF 发 `ReadNoSnp`**（`SendReadNoSnpDMT`，对应 `Send_ReadNoSnp` 里的 `assert(is_HN)`）；且用 **DMT** 直传，HNF 只把目录写成 `RU`、从不缓存数据——印证 HNF（一致性点）/ SNF（内存）的角色分工。
+5. **CacheMemory 的动作可见**：`TagArrayRead`（查找+计时）、`DataArrayWriteOnFill`（把 `CompData` 写进 Entry 的 `DataBlk`）——即 2.2.2 / 2.3.1 讲的存储侧职责。
+
+> **hit vs miss 对照**：同一行稍后再次 LD 时已在 L1d（`UD` 态），直接 `Load UD>BUSY_BLKD → LoadHit`，**仅 2 cycle**（vs 此处 91 cycle）。同一段状态机、同一个 `Load` 事件，仅因起始状态不同就自动分流 hit/miss——这就是 2.2"状态机的意义"的最直观体现：命中/缺失被**编码进状态、由转换表分流**。
 
 ---
 
@@ -754,10 +983,12 @@ grep -E "msg_count|msg_bytes|m_msg_count" m5out/stats.txt
 
 | 主题 | 核心要点 | 关键源码 |
 |---|---|---|
-| Core↔Ruby 连接 | RubyPort/Sequencer 把 Packet 翻译成 RubyRequest，按行地址在 `m_RequestTable` 中排队/合并，经 mandatoryQueue 进入协议 | `src/mem/ruby/system/{RubyPort,Sequencer}.{hh,cc}` |
-| SLICC 状态机 | State/Event/Action/Transition 编译成 `doTransition`；L2 兼作目录，承载 cache-to-cache 转发与 invalidation | `src/mem/ruby/protocol/MESI_Two_Level-*.sm` |
+| Core↔Ruby 连接 | RubyPort/Sequencer 把 Packet 翻译成 RubyRequest，按行地址在 `m_RequestTable` 中排队/合并，经 mandatoryQueue 进入协议；Core↔L1 的端口带宽（如 2 load / 1 store）由 **CPU 上游的 O3 LSQ**（`cacheLoadPorts`/`cacheStorePorts`）限流，Ruby 只有不分读写的 `max_outstanding_requests` | `src/mem/ruby/system/{RubyPort,Sequencer}.{hh,cc}`、`src/cpu/o3/{BaseO3CPU.py,lsq.cc}` |
+| functional vs timing 建模 | 每次访存分两条路径：functional（瞬时、保证正确性，`recvFunctional`→`RubySystem::functionalRead/Write`，读取一份最新副本/写更新全部副本）与 timing（cycle 级 SLICC 状态机）；`access_backing_store` 决定功能数据托管在独立 phys_mem 还是 Ruby 的 `DataBlock` | `src/mem/ruby/system/{RubyPort,RubySystem}.cc` |
+| SLICC 状态机（timing） | State/Event/Action/Transition 编译成 `doTransition`；L2 兼作目录，承载 cache-to-cache 转发与 invalidation；`AccessPermission` 同时供 functional 读判断副本可用性 | `src/mem/ruby/protocol/MESI_Two_Level-*.sm` |
 | 缓存实例化 | `CacheMemory`(size/assoc/替换策略) 与控制器解耦；stdlib 一键搭两级层级；inclusive vs exclusive 影响有效容量 | `src/mem/ruby/structures/CacheMemory.*`、stdlib `mesi_two_level_*` |
 | **共享 L2 分析（CHI）** | 等容量预算下，共享 L2 让跨核复用的 B 整体驻留片上，DRAM 读字节大幅下降；私有 L2 容量被复制、B 颠簸重取 | stdlib `chi/...`、本章 `chi_shared_l2_hierarchy.py` |
+| **CHI load-miss 实测** | 真实 ProtocolTrace：`Load(起始 I=miss) → 三跳 ReadShared 下行(L1d/L2/HNF 同形) → HNF 发 ReadNoSnp(DMT) → SNF 读 DRAM → CompData 逐级回填 → 91 cycle`；hit 仅 2 cycle，印证 hit/miss 由状态分流 | 本章 `chi_trace_demo.py`、`sample_chi_load_miss_trace.txt`、`chi/CHI-cache*.sm` |
 | 片上网络 | Simple(抽象) vs Garnet(flit 级)；Mesh_XY 用链路 weight 实现 XY 无死锁路由；网络统计区分片上一致性流量与片外带宽 | `src/mem/ruby/network/*`、`configs/topologies/Mesh_XY.py` |
 
 2.4 的实验把前三节的机制串成了一个可量化的结论：**一致性协议（CHI）+ 缓存包含策略 + 共享拓扑** 共同决定了多核访存到底有多少落到片外 DRAM。下一章进入 DRAM 控制器本身，分析这些落到片外的请求如何被 rank/bank/row-buffer 与调度策略进一步塑形。
