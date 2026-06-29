@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="440" viewBox="0 0 1040 440" font-family="'Noto Sans CJK SC','Noto Sans SC','PingFang SC','Microsoft YaHei',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+  <defs>
+    <marker id="arrowReq" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#1f6feb"/>
+    </marker>
+    <marker id="arrowResp" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <!-- background -->
+  <rect x="0" y="0" width="1040" height="440" fill="#ffffff"/>
+  <rect x="12" y="52" width="1016" height="344" rx="10" fill="none" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="520" y="34" text-anchor="middle" font-size="19" font-weight="700" fill="#111827">2.1.1 Core 与 Ruby 的连接拓扑：Packet ⇄ RubyRequest</text>
+
+  <!-- zone labels -->
+  <text x="132" y="92" text-anchor="middle" font-size="13" font-weight="700" fill="#374151">Packet 世界（O3CPU）</text>
+  <text x="520" y="92" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a">桥梁：RubyPort · Sequencer</text>
+  <text x="908" y="92" text-anchor="middle" font-size="13" font-weight="700" fill="#92400e">Ruby 协议世界</text>
+
+  <!-- ===================== O3CPU ===================== -->
+  <rect x="44" y="150" width="176" height="110" rx="8" fill="#f3f4f6" stroke="#374151" stroke-width="2"/>
+  <text x="132" y="198" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">O3CPU</text>
+  <text x="132" y="220" text-anchor="middle" font-size="11" fill="#4b5563">dcache / icache port</text>
+
+  <!-- ===================== bridge container ===================== -->
+  <rect x="316" y="104" width="408" height="240" rx="10" fill="#fcfcfd" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="520" y="128" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a">RubyPort · Sequencer</text>
+  <text x="520" y="145" text-anchor="middle" font-size="10.5" fill="#6b7280">ClockedObject — 把 Packet 世界对接到 Ruby</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace">
+    <rect x="334" y="158" width="372" height="42" rx="6" fill="#eff6ff" stroke="#1f6feb" stroke-width="1.8"/>
+    <text x="520" y="184" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">MemResponsePort::recvTimingReq()</text>
+
+    <rect x="334" y="212" width="372" height="42" rx="6" fill="#eff6ff" stroke="#1f6feb" stroke-width="1.8"/>
+    <text x="520" y="238" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">Sequencer::makeRequest()</text>
+
+    <rect x="334" y="266" width="372" height="62" rx="6" fill="#eff6ff" stroke="#1f6feb" stroke-width="1.8"/>
+    <text x="520" y="290" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1e3a8a">issueRequest → m_RequestTable</text>
+    <text x="520" y="312" text-anchor="middle" font-size="10.5" fill="#2563eb" font-family="'Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei',sans-serif">按缓存行地址排队 / 合并(aliasing)</text>
+  </g>
+
+  <!-- ===================== Ruby protocol world ===================== -->
+  <rect x="820" y="150" width="176" height="110" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="908" y="192" text-anchor="middle" font-size="14" font-weight="700" fill="#92400e">L1Cache</text>
+  <text x="908" y="212" text-anchor="middle" font-size="14" font-weight="700" fill="#92400e">Controller</text>
+  <text x="908" y="232" text-anchor="middle" font-size="10.5" fill="#a16207">SLICC 状态机</text>
+
+  <!-- ===================== arrows ===================== -->
+  <!-- request: O3CPU -> RubyPort -->
+  <line x1="220" y1="185" x2="312" y2="185" stroke="#1f6feb" stroke-width="2.5" marker-end="url(#arrowReq)"/>
+  <text x="266" y="176" text-anchor="middle" font-size="11" font-weight="700" fill="#1d4ed8">Packet</text>
+
+  <!-- request: RubyPort -> Controller -->
+  <line x1="724" y1="185" x2="816" y2="185" stroke="#1f6feb" stroke-width="2.5" marker-end="url(#arrowReq)"/>
+  <text x="770" y="176" text-anchor="middle" font-size="11" font-weight="700" fill="#1d4ed8">RubyRequest</text>
+  <text x="770" y="200" text-anchor="middle" font-size="9.5" fill="#2563eb">(→ mandatoryQueue)</text>
+
+  <!-- response: Controller -> RubyPort -->
+  <line x1="816" y1="232" x2="726" y2="232" stroke="#059669" stroke-width="2.5" marker-end="url(#arrowResp)"/>
+  <text x="770" y="252" text-anchor="middle" font-size="11" font-weight="700" fill="#047857">hitCallback</text>
+
+  <!-- response: RubyPort -> O3CPU -->
+  <line x1="312" y1="232" x2="222" y2="232" stroke="#059669" stroke-width="2.5" marker-end="url(#arrowResp)"/>
+  <text x="270" y="252" text-anchor="middle" font-size="9" font-weight="700" fill="#047857">ruby_hit_callback</text>
+
+  <!-- ===================== legend ===================== -->
+  <line x1="300" y1="370" x2="340" y2="370" stroke="#1f6feb" stroke-width="2.5" marker-end="url(#arrowReq)"/>
+  <text x="350" y="374" font-size="12" fill="#374151">请求下行（Packet → RubyRequest）</text>
+  <line x1="640" y1="370" x2="680" y2="370" stroke="#059669" stroke-width="2.5" marker-end="url(#arrowResp)"/>
+  <text x="690" y="374" font-size="12" fill="#374151">响应上行（hitCallback → CPU）</text>
+
+  <text x="520" y="424" text-anchor="middle" font-size="12" font-style="italic" fill="#6b7280">Sequencer 继承自 RubyPort，负责请求排队、状态追踪与回调 CPU。</text>
+</svg>

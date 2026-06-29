@@ -10,6 +10,14 @@ gem5 提供两套缓存/内存子系统：**Classic** 与 **Ruby**。Classic 用
 
 > **运行约定**：可运行的配置脚本已归档在 gem5 仓库内的 `jl-tutorials/ch2/`（分支 `gem5-tutorial-dev`）。本章所有 `scons` / `./build/...` 命令均假定**工作目录为 gem5 仓库根目录**（即本仓库的 `gem5-study/` 子模块）。
 
+### 本章全景：Ruby 子系统的组件关系
+
+下图先给出整章的"骨架"——一次访存如何从 CPU 逐层下沉，以及四类核心组件（**Sequencer/RubyPort、SLICC Controller、CacheMemory、Network**）各自的职责与从属关系。后续各节就是对这张图逐块展开。
+
+![Ruby 子系统组件关系：O3CPU 经 Sequencer/RubyPort 进入 SLICC 生成的 AbstractController，控制器拥有 CacheMemory(RubyCache) 作存储，并经网络与其它控制器交换一致性消息；网络有 SimpleNetwork(Switch) 与 GarnetNetwork(GarnetRouter) 两种实现](./figs/ruby-components-overview.svg)
+
+<p align="center"><sub>图 2.0　Ruby 子系统组件关系。<b>控制器 = 逻辑、CacheMemory = 存储</b>（解耦，§2.3）；一致性消息经网络在各控制器间传送（§2.5）。网络层的 <code>Switch</code>（SimpleNetwork）与 <code>GarnetRouter</code>（GarnetNetwork）是 <code>BasicRouter</code> 的两个<b>并列</b>子类；§2.5.6 那张 crossbar 图画的是 <code>GarnetRouter</code> 内部的 <code>CrossbarSwitch</code> + <code>SwitchAllocator</code>，并非独立的网络。</sub></p>
+
 ---
 
 ## 2.1 Core 与 Ruby 的连接机制
@@ -18,16 +26,9 @@ O3CPU（第一章）的访存请求以 classic 的 `Packet` 形式从 dcache/ica
 
 ### 2.1.1 连接拓扑
 
-```
-   O3CPU                RubyPort / Sequencer              Ruby 协议世界
- ┌────────┐  Packet   ┌──────────────────────┐  RubyRequest  ┌──────────────┐
- │ dcache │──────────▶│ MemResponsePort       │─────────────▶│ L1Cache      │
- │  port  │◀──────────│  recvTimingReq()      │              │ Controller   │
- └────────┘  响应回调  │  ↓ makeRequest()      │◀─────────────│ (状态机)      │
-              ▲        │ Sequencer             │  hitCallback └──────────────┘
-              │        │  m_RequestTable       │
-       ruby_hit_callback└──────────────────────┘
-```
+![Core 与 Ruby 的连接拓扑：O3CPU 的 Packet 经 RubyPort/Sequencer 翻译为 RubyRequest 进入 L1Cache Controller，再由 hitCallback/ruby_hit_callback 回调 CPU](./figs/ruby-connection-topology.svg)
+
+<p align="center"><sub>图 2.1.1　Core↔Ruby 的连接拓扑。请求下行（蓝）：<code>O3CPU Packet → recvTimingReq → makeRequest → issueRequest/m_RequestTable → RubyRequest → L1Cache Controller</code>；响应上行（绿）：<code>hitCallback → ruby_hit_callback → CPU</code>。<code>Sequencer</code> 继承自 <code>RubyPort</code>，承担请求排队、状态追踪与回调。</sub></p>
 
 `RubyPort` 是一个 `ClockedObject`，内部封装了若干 classic 端口类，用于把 `Packet` 世界对接到 Ruby：
 
@@ -867,6 +868,14 @@ ProtocolTrace 每行的格式与机器辨认方式：
 
 > **hit vs miss 对照**：同一行稍后再次 LD 时已在 L1d（`UD` 态），直接 `Load UD>BUSY_BLKD → LoadHit`，**仅 2 cycle**（vs 此处 91 cycle）。同一段状态机、同一个 `Load` 事件，仅因起始状态不同就自动分流 hit/miss——这就是 2.2"状态机的意义"的最直观体现：命中/缺失被**编码进状态、由转换表分流**。
 
+### 2.4.8 这 91 个 cycle 由谁建模：时延构成分解
+
+上面的 trace 把"发生了什么"逐行铺开，但一个常被误解的问题是——**"L2 的访问时延"到底由谁实现？是 Garnet 吗？** 不是。一次访存的端到端时延是**几段各自独立建模**的延迟相加，Garnet（或 SimpleNetwork）只负责其中"过网络"的那两段；L2 阵列访问、控制器处理、L1 回填都与网络无关。
+
+![L1 缺失命中 L2 的时延构成：① L1 控制器+tag、② 网络 L1→L2、③ L2 阵列访问(tag2+data6=8cyc)、④ 网络 L2→L1、⑤ L1 回填——分别由 CacheMemory、网络模型、控制器建模；Garnet 只占②④两段](./figs/l2-hit-latency-breakdown.svg)
+
+<p align="center"><sub>图 2.4.8　L1 缺失命中 L2 的时延构成。<b>L2 的"访问时延"内核 = <code>CacheMemory</code> 的 <code>tagAccessLatency(2)+dataAccessLatency(6)=8 cyc</code>（CHI 默认），与网络无关</b>；Garnet 只替换②④两段"网络穿越"的算法（§2.4 实际用的是 SimpleNetwork）。没有单一 "L2 latency=X" 参数——它是各段之和，由 Sequencer 的 <code>Begin→Done</code> 计量。L2 也 miss 时，在③之后插入 <code>L2→HNF→SNF→DRAM</code>，DRAM 片外 ~54 cyc 即上面 trace 91 cyc 的大头。</sub></p>
+
 ---
 
 ## 2.5 片上网络（NoC）
@@ -977,6 +986,120 @@ grep -E "msg_count|msg_bytes|m_msg_count" m5out/stats.txt
 
 **配套用例**：用上面的经典 Garnet Mesh 命令，分别设 `--link-latency=1` 与 `4`，对比多线程程序的执行时间与 `network.*.*_latency` 统计，量化链路延迟对一致性敏感负载的影响。
 
+### 2.5.5 在 Ruby 里加一个 crossbar（拓扑层）
+
+**追问**：2.4 的共享 L2 实验里，4 个核心、共享 L2、目录、内存控制器之间到底用什么网络互联？怎么换成一个 crossbar？
+
+答案落在**拓扑层**——也就是 2.5.2 讲的 `makeTopology()`/`connectControllers()`。crossbar 不是一种新的网络模型（它仍跑在 Simple 或 Garnet 之上），而是一种**拓扑**：所有节点都挂到**唯一一个中心交换器**上，任意两点单跳可达，但都共享这个中心点的带宽与仲裁。
+
+**先认清现状**：stdlib 的 Ruby 层级（含 2.4 的 CHI）默认拓扑是 `SimplePt2Pt`，它其实是 **all-to-all 全互联**——给*每一对*控制器都拉一条私有内部链路：
+
+**源码位置**：[`.../ruby/topologies/simple_pt2pt.py`](../gem5-study/src/python/gem5/components/cachehierarchies/ruby/topologies/simple_pt2pt.py)
+
+```python
+for ri in self.routers:
+    for rj in self.routers:
+        if ri == rj: continue
+        int_links.append(SimpleIntLink(link_id=..., src_node=ri, dst_node=rj))  # 每对一条私有链路
+```
+
+全互联意味着**没有共享瓶颈**——这是"理想网络"，刻意不建模争用。要研究"所有流量挤过一个中心点"的竞争，就得换成 crossbar。
+
+**gem5 已自带 crossbar 拓扑**（用于经典 config 路径）：
+
+**源码位置**：[`configs/topologies/Crossbar.py`](../gem5-study/configs/topologies/Crossbar.py)、[`configs/topologies/CrossbarGarnet.py`](../gem5-study/configs/topologies/CrossbarGarnet.py)
+
+```python
+class Crossbar(SimpleTopology):
+    def makeTopology(self, options, network, IntLink, ExtLink, Router):
+        # 每个控制器一个 router，再加 1 个中心 crossbar router
+        routers = [Router(router_id=i) for i in range(len(self.nodes) + 1)]
+        xbar = routers[len(self.nodes)]          # 最后一个 = 中心交换器
+        # 每个控制器 router 与 xbar 之间，双向各一条内部链路
+        for i in range(len(self.nodes)):
+            int_links.append(IntLink(src_node=routers[i], dst_node=xbar, ...))
+        for i in range(len(self.nodes)):
+            int_links.append(IntLink(src_node=xbar, dst_node=routers[i], ...))
+```
+
+经典 config 路径直接 `--topology=Crossbar` 即可（对照 2.5.3 的 Garnet Mesh 命令）：
+
+```bash
+./build/ARM_MESI_Two_Level/gem5.opt configs/example/se.py --ruby \
+    --num-cpus=4 --cpu-type=TimingSimpleCPU \
+    --network=simple --topology=Crossbar \
+    -c <多线程 SE 程序>
+# Garnet 版用 --network=garnet --topology=CrossbarGarnet（单 router 内部即建模 crossbar 与 allocator）
+```
+
+**关键设计点：为什么要"N+1 个 router"而不是 1 个？** 注意 `Crossbar.py` 给每个控制器都配了一个 router，外加 1 个中心 xbar——共 N+1 个。原因藏在 Simple Network 的带宽建模里：**外部链路（ExtLink）不建模出向带宽，只有内部链路（IntLink）建模。** 因此必须让每个控制器的流量经由 `int_link` 进出中心 xbar，争用才会被记账。Garnet 则不同——它一个 router 内部就建模了 crossbar 与 allocator，所以 `CrossbarGarnet.py` 只需 1 个 router。
+
+**回到 2.4 的 stdlib CHI**：2.4 用的不是经典 config，而是 stdlib 层级，网络是 `self.ruby_system.network = SimplePt2Pt(...)`。`--topology` 选项在这里**无效**。要换 crossbar，就照着 `Crossbar.py` 的结构、套上 `SimplePt2Pt` 的 `connectControllers()` 接口，写一个 stdlib 拓扑类即可。
+
+**配套用例**：[`jl-tutorials/ch2/simple_xbar.py`](../gem5-study/jl-tutorials/ch2/simple_xbar.py) 中的 `SimpleXbar`——与 `SimplePt2Pt` 接口完全一致（同样的 `connectControllers(controllers)`），但内部按"N 个控制器 router + 1 个中心 xbar"组网：
+
+```python
+class SimpleXbar(SimpleNetwork):
+    def connectControllers(self, controllers):
+        n = len(controllers)
+        self.routers = [Switch(router_id=i) for i in range(n + 1)]   # +1 中心 xbar
+        xbar = self.routers[n]
+        self.ext_links = [SimpleExtLink(link_id=i, ext_node=c, int_node=self.routers[i])
+                          for i, c in enumerate(controllers)]
+        int_links = []                                               # 每个 router ↔ xbar 双向
+        for i in range(n):
+            int_links += [SimpleIntLink(..., src_node=self.routers[i], dst_node=xbar),
+                          SimpleIntLink(..., src_node=xbar, dst_node=self.routers[i])]
+        self.int_links = int_links
+```
+
+在 2.4.3 的自定义层级（[`chi_shared_l2_hierarchy.py`](../gem5-study/jl-tutorials/ch2/chi_shared_l2_hierarchy.py)）里，只需把建网的那一行换掉：
+
+```python
+# 原来：from ....ruby.topologies.simple_pt2pt import SimplePt2Pt
+#       self.ruby_system.network = SimplePt2Pt(self.ruby_system)
+from simple_xbar import SimpleXbar
+self.ruby_system.network = SimpleXbar(self.ruby_system)   # ← 唯一改动
+# 其余 connectControllers([...]) / setup_buffers() 调用完全不变
+```
+
+**能观察到什么**：把 2.4 的共享 L2 实验分别用 `SimplePt2Pt` 与 `SimpleXbar` 跑一遍，对比 `stats.txt` 里的网络统计（2.5.4 的 `msg_count`/`msg_bytes`）与中心链路的排队延迟。全互联下各路径互不干扰；crossbar 下所有 L1↔L2↔目录↔内存的一致性消息都挤过中心 xbar，在多核高一致性流量时会暴露出全互联拓扑刻意隐藏的**中心点争用**。这正是"拓扑选择如何塑形片上流量"的最小可控对照。
+
+> **延伸**：crossbar 是面积/功耗随端口数平方增长的结构，真实多核很少做成单一大 crossbar，而是多 bank/多 HNF + Mesh（2.5.2）。把这里的 `SimpleXbar` 与 `Mesh_XY` 对照，就能在同一负载上看清"低延迟但难扩展的 crossbar" vs "可扩展但多跳的 mesh"的权衡。
+
+### 2.5.6 Garnet 路由器内部：仲裁器与 crossbar 的分工
+
+2.5.5 的 `SimpleXbar` 把 crossbar 当作一个**带宽+延迟的抽象**；而 Garnet（`CrossbarGarnet` 或 Mesh 中的每个 router）把 crossbar 建模到**微结构**级别。这里有一个常见误区需要先澄清：**Garnet 的 crossbar（`CrossbarSwitch`）自己不做仲裁**——它只是把"已经胜出"的 flit 搬到输出端口。真正的仲裁器是另一个独立模块 **`SwitchAllocator`**。
+
+`Router::wakeup()` 每周期依次唤醒二者，分工清晰——**SwitchAllocator 决定"谁能过"（控制面），CrossbarSwitch 负责"把它搬过去"（数据面）**：
+
+**源码位置**：[`src/mem/ruby/network/garnet/Router.cc:91-96`](../gem5-study/src/mem/ruby/network/garnet/Router.cc)
+
+```cpp
+Router::wakeup() {
+    // ... 唤醒各 InputUnit / OutputUnit ...
+    switchAllocator.wakeup();   // ← 所有仲裁在这里发生
+    crossbarSwitch.wakeup();    // ← 只搬运已授权的 flit
+}
+```
+
+![Garnet 路由器中 SwitchAllocator（仲裁器）与 CrossbarSwitch（数据通路）的分工](./figs/garnet-switch-allocator.svg)
+
+<p align="center"><sub>图 2.5.6　Garnet 路由器一周期内的分工：SwitchAllocator 仲裁（控制面，橙色），CrossbarSwitch 搬运（数据面，蓝色），二者只经 <code>grant_switch()</code> 交接。</sub></p>
+
+**逐周期解读：**
+
+1. `SwitchAllocator` 读取各 `InputUnit` 的 VC 状态（纯控制，flit 还不动）。
+2. **SA-I**（`arbitrate_inports`，[`SwitchAllocator.cc:111`](../gem5-study/src/mem/ruby/network/garnet/SwitchAllocator.cc)）：**每个输入端口一个独立轮转仲裁器**，从 `m_round_robin_invc[inport]` 起扫描，挑第一个处于 `SA_` 阶段且 `send_allowed`（有空闲 out VC / 有 credit）的 VC，登记 `m_port_requests[inport]`、`m_vc_winners[inport]`——**每个输入端口每周期至多发 1 个输出请求**。
+3. **SA-II**（`arbitrate_outports`，[`SwitchAllocator.cc:163`](../gem5-study/src/mem/ruby/network/garnet/SwitchAllocator.cc)）：**每个输出端口一个独立轮转仲裁器**，从 `m_round_robin_inport[outport]` 起扫描，授予第一个 `m_port_requests[inport]==outport` 的输入——**多个输入争同一输出时，这一步决出唯一赢家**（争用化解点）。
+4. `grant_switch(inport, flit)`（[`SwitchAllocator.cc:221`](../gem5-study/src/mem/ruby/network/garnet/SwitchAllocator.cc)）是**唯一的交接口**：仲裁器把胜出 flit 交给 crossbar。其内部链路是 `Router::grant_switch` → `crossbarSwitch.update_sw_winner(inport, flit)`（[`Router.cc:168-170`](../gem5-study/src/mem/ruby/network/garnet/Router.cc)）。
+5. 胜出 flit 从其输入 VC 取出（`getTopFlit`），并回送一个 credit 给上游（TAIL 时附带 VC 释放信号）。
+6. `CrossbarSwitch::wakeup()`（[`CrossbarSwitch.cc:66`](../gem5-study/src/mem/ruby/network/garnet/CrossbarSwitch.cc)）把 flit 从 `switchBuffer[inport]` 按 `flit->get_outport()` 送上对应输出链路，并累加 `m_crossbar_activity`（供功耗模型用）。**crossbar 全程不做任何判断**。
+
+轮转的**公平性**由两个指针保证，且**只在赢家身上推进**（[`SwitchAllocator.cc:246-256`](../gem5-study/src/mem/ruby/network/garnet/SwitchAllocator.cc)）：`m_round_robin_inport[outport]` 让下一个输入下周期优先，`m_round_robin_invc[inport]` 让下一个 VC 优先。
+
+> **一句话**：`SwitchAllocator` 是大脑（决定谁能过），`CrossbarSwitch` 是肌肉（把 flit 搬过去），`grant_switch()` 是二者之间唯一的连线。这套"分离式输入优先分配器（SA-I 按输入 + SA-II 按输出）"正是 Garnet 相对 2.5.5 简单网络 crossbar 多建模出来的东西——它把"争用"从一个抽象的带宽饱和标志，细化成**每输出端口每周期只放行一个 flit**的真实仲裁。
+
 ---
 
 ## 2.6 本章小结
@@ -989,6 +1112,6 @@ grep -E "msg_count|msg_bytes|m_msg_count" m5out/stats.txt
 | 缓存实例化 | `CacheMemory`(size/assoc/替换策略) 与控制器解耦；stdlib 一键搭两级层级；inclusive vs exclusive 影响有效容量 | `src/mem/ruby/structures/CacheMemory.*`、stdlib `mesi_two_level_*` |
 | **共享 L2 分析（CHI）** | 等容量预算下，共享 L2 让跨核复用的 B 整体驻留片上，DRAM 读字节大幅下降；私有 L2 容量被复制、B 颠簸重取 | stdlib `chi/...`、本章 `chi_shared_l2_hierarchy.py` |
 | **CHI load-miss 实测** | 真实 ProtocolTrace：`Load(起始 I=miss) → 三跳 ReadShared 下行(L1d/L2/HNF 同形) → HNF 发 ReadNoSnp(DMT) → SNF 读 DRAM → CompData 逐级回填 → 91 cycle`；hit 仅 2 cycle，印证 hit/miss 由状态分流 | 本章 `chi_trace_demo.py`、`sample_chi_load_miss_trace.txt`、`chi/CHI-cache*.sm` |
-| 片上网络 | Simple(抽象) vs Garnet(flit 级)；Mesh_XY 用链路 weight 实现 XY 无死锁路由；网络统计区分片上一致性流量与片外带宽 | `src/mem/ruby/network/*`、`configs/topologies/Mesh_XY.py` |
+| 片上网络 | Simple(抽象) vs Garnet(flit 级)；Mesh_XY 用链路 weight 实现 XY 无死锁路由；**crossbar 是拓扑层概念**——所有节点挂一个中心交换器（`Crossbar.py`，简单网络需 N+1 router 才能让中心链路计带宽；stdlib 用 `SimpleXbar` 一行替换 `SimplePt2Pt`）；网络统计区分片上一致性流量与片外带宽 | `src/mem/ruby/network/*`、`configs/topologies/Crossbar.py`、本章 `simple_xbar.py` |
 
 2.4 的实验把前三节的机制串成了一个可量化的结论：**一致性协议（CHI）+ 缓存包含策略 + 共享拓扑** 共同决定了多核访存到底有多少落到片外 DRAM。下一章进入 DRAM 控制器本身，分析这些落到片外的请求如何被 rank/bank/row-buffer 与调度策略进一步塑形。

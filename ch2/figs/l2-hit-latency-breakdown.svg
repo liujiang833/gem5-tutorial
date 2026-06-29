@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1220" height="552" viewBox="0 0 1220 552" font-family="'Noto Sans CJK SC','Noto Sans SC','PingFang SC','Microsoft YaHei',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+  <defs>
+    <marker id="aSlate" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L7,3 L0,6 Z" fill="#475569"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1220" height="552" fill="#ffffff"/>
+  <rect x="12" y="52" width="1196" height="488" rx="10" fill="none" stroke="#9ca3af" stroke-width="1.5"/>
+  <text x="610" y="34" text-anchor="middle" font-size="19" font-weight="700" fill="#111827">L1 缺失命中 L2 的时延构成：几段独立建模相加，Garnet 只占"过网络"两段</text>
+
+  <!-- endpoints -->
+  <text x="80" y="86" text-anchor="start" font-size="12" font-weight="700" fill="#334155">Seq Begin · L1 发起 LD</text>
+  <text x="1140" y="86" text-anchor="end" font-size="12" font-weight="700" fill="#334155">Seq Done · 数据回 L1（hitCallback）</text>
+  <line x1="80" y1="92" x2="80" y2="304" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="5 4"/>
+  <line x1="1140" y1="92" x2="1140" y2="304" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="5 4"/>
+
+  <!-- segment names (above bar) -->
+  <text x="155"  y="150" text-anchor="middle" font-size="12.5" font-weight="700" fill="#374151">① L1 控制器 + tag</text>
+  <text x="330"  y="150" text-anchor="middle" font-size="12.5" font-weight="700" fill="#374151">② 网络 L1→L2</text>
+  <text x="560"  y="150" text-anchor="middle" font-size="12.5" font-weight="700" fill="#374151">③ L2 阵列访问</text>
+  <text x="790"  y="150" text-anchor="middle" font-size="12.5" font-weight="700" fill="#374151">④ 网络 L2→L1</text>
+  <text x="1015" y="150" text-anchor="middle" font-size="12.5" font-weight="700" fill="#374151">⑤ L1 回填</text>
+
+  <!-- the latency bar -->
+  <!-- S1 controller+tag (amber) -->
+  <rect x="80"  y="166" width="150" height="62" fill="#fef3c7" stroke="#d97706" stroke-width="1.8"/>
+  <text x="155" y="203" text-anchor="middle" font-size="12" font-weight="700" fill="#92400e">处理 + tag</text>
+  <!-- S2 network (indigo) -->
+  <rect x="230" y="166" width="200" height="62" fill="#eef2ff" stroke="#6366f1" stroke-width="1.8"/>
+  <text x="330" y="203" text-anchor="middle" font-size="12" font-weight="700" fill="#3730a3">链路 + 输出口</text>
+  <!-- S3 L2 array (teal, highlighted) -->
+  <rect x="430" y="160" width="260" height="74" fill="#ecfeff" stroke="#0891b2" stroke-width="3"/>
+  <text x="560" y="194" text-anchor="middle" font-size="20" font-weight="700" fill="#0e7490">8 cyc</text>
+  <text x="560" y="216" text-anchor="middle" font-size="11" fill="#155e75">tag 2 + data 6</text>
+  <!-- S4 network (indigo) -->
+  <rect x="690" y="166" width="200" height="62" fill="#eef2ff" stroke="#6366f1" stroke-width="1.8"/>
+  <text x="790" y="203" text-anchor="middle" font-size="12" font-weight="700" fill="#3730a3">CompData 穿越</text>
+  <!-- S5 L1 fill (teal) -->
+  <rect x="890" y="166" width="250" height="62" fill="#ecfeff" stroke="#0891b2" stroke-width="1.8"/>
+  <text x="1015" y="203" text-anchor="middle" font-size="12" font-weight="700" fill="#0e7490">DataArrayWriteOnFill</text>
+
+  <!-- who models (below bar) -->
+  <text x="155"  y="252" text-anchor="middle" font-size="10.5" fill="#475569">L1 CacheMemory(tag)</text>
+  <text x="155"  y="267" text-anchor="middle" font-size="10.5" fill="#475569">+ 控制器</text>
+  <text x="330"  y="252" text-anchor="middle" font-size="10.5" fill="#4338ca">网络模型</text>
+  <text x="330"  y="267" text-anchor="middle" font-size="10.5" fill="#4338ca">Simple / Garnet</text>
+  <text x="560"  y="252" text-anchor="middle" font-size="10.5" font-weight="700" fill="#155e75">CacheMemory（RubyCache）</text>
+  <text x="560"  y="267" text-anchor="middle" font-size="10" fill="#155e75" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">tagAccessLatency / dataAccessLatency</text>
+  <text x="790"  y="252" text-anchor="middle" font-size="10.5" fill="#4338ca">网络模型</text>
+  <text x="790"  y="267" text-anchor="middle" font-size="10.5" fill="#4338ca">Simple / Garnet</text>
+  <text x="1015" y="252" text-anchor="middle" font-size="10.5" fill="#155e75">L1 CacheMemory</text>
+  <text x="1015" y="267" text-anchor="middle" font-size="10" fill="#155e75" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">dataAccessLatency</text>
+
+  <!-- Garnet pointer on the two network segments -->
+  <text x="560" y="292" text-anchor="middle" font-size="11" font-weight="700" fill="#4338ca">↑ ②④ 蓝色两段 = 网络穿越：Garnet 只替换这两段的算法（链路延迟 → flit 级 router+争用）；§2.4 实际用 SimpleNetwork</text>
+
+  <!-- measurement bracket -->
+  <line x1="80" y1="312" x2="1140" y2="312" stroke="#475569" stroke-width="1.6"/>
+  <line x1="80" y1="307" x2="80" y2="317" stroke="#475569" stroke-width="1.6"/>
+  <line x1="1140" y1="307" x2="1140" y2="317" stroke="#475569" stroke-width="1.6"/>
+  <text x="610" y="330" text-anchor="middle" font-size="11.5" font-weight="700" fill="#334155">Sequencer 计量 Begin → Done ＝ 以上各段之和　·　没有单一 "L2 latency = X" 参数</text>
+
+  <!-- legend -->
+  <rect x="120" y="346" width="16" height="12" fill="#ecfeff" stroke="#0891b2" stroke-width="1.6"/>
+  <text x="142" y="356" font-size="11" fill="#374151">CacheMemory（阵列访问 / 回填）</text>
+  <rect x="430" y="346" width="16" height="12" fill="#eef2ff" stroke="#6366f1" stroke-width="1.6"/>
+  <text x="452" y="356" font-size="11" fill="#374151">网络穿越（Garnet / SimpleNetwork）</text>
+  <rect x="760" y="346" width="16" height="12" fill="#fef3c7" stroke="#d97706" stroke-width="1.6"/>
+  <text x="782" y="356" font-size="11" fill="#374151">控制器 / SLICC（action + 输出口延迟）</text>
+
+  <!-- callout box -->
+  <rect x="40" y="376" width="1140" height="146" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.4"/>
+  <text x="58" y="398" font-size="12.5" font-weight="700" fill="#0f172a">要点 / 辨析</text>
+  <text x="58" y="420" font-size="11.5" fill="#334155">• L2 的"访问时延"内核 = CacheMemory 的 tagAccessLatency(2) + dataAccessLatency(6) = 8 cyc（CHI 默认），与网络无关。</text>
+  <text x="58" y="442" font-size="11.5" fill="#334155">• Garnet 只实现两段"网络穿越"（上图蓝段 ②④）；§2.4 实验用 SimplePt2Pt(SimpleNetwork)，连这两段也不是 Garnet。</text>
+  <text x="58" y="464" font-size="11.5" fill="#334155">• 把网络关成点对点延迟=1，仍要付 8 cyc 阵列 + 控制器/输出口延迟 + 各级排队——所以"L2 时延"是涌现，不是一个旋钮。</text>
+  <text x="58" y="486" font-size="11.5" fill="#334155">• 若 L2 也 miss（§2.4.7 的 trace）：在 ③ 之后插入 L2→HNF→SNF→DRAM 段，DRAM 片外 ~54 cyc 为大头（该 trace 总 91 cyc）。</text>
+  <text x="58" y="508" font-size="11.5" font-weight="700" fill="#0e7490">• "何时回到 L1" = 这些段之和；L1 看到的就是 CompData 回到输入口、回填完成的时刻（即 Seq Done）。</text>
+</svg>
