@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" font-family="'Noto Sans CJK SC','Noto Sans SC','PingFang SC','Microsoft YaHei',-apple-system,'Segoe UI',Helvetica,Arial,sans-serif">
+  <defs>
+    <marker id="hReq" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L8,3 L0,6 Z" fill="#1f6feb"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1000" height="470" fill="#ffffff"/>
+  <text x="500" y="32" text-anchor="middle" font-size="19" font-weight="700" fill="#111827">图 3.2　HBMCtrl：一个控制器管理两个伪通道</text>
+
+  <!-- incoming -->
+  <rect x="40" y="200" width="150" height="70" rx="8" fill="#f3f4f6" stroke="#374151" stroke-width="2"/>
+  <text x="115" y="232" text-anchor="middle" font-size="13" font-weight="700" fill="#111827">Packet</text>
+  <text x="115" y="252" text-anchor="middle" font-size="10" fill="#4b5563">recvTimingReq</text>
+
+  <!-- bit6 splitter -->
+  <polygon points="236,200 316,235 236,270" fill="#eef2ff" stroke="#4f46e5" stroke-width="2"/>
+  <text x="258" y="230" text-anchor="middle" font-size="11" font-weight="700" fill="#3730a3" font-family="ui-monospace, Menlo, monospace">bits</text>
+  <text x="258" y="246" text-anchor="middle" font-size="11" font-weight="700" fill="#3730a3" font-family="ui-monospace, Menlo, monospace">(addr,6)</text>
+
+  <line x1="190" y1="235" x2="234" y2="235" stroke="#1f6feb" stroke-width="2.5" marker-end="url(#hReq)"/>
+
+  <!-- HBMCtrl container -->
+  <rect x="340" y="70" width="620" height="360" rx="12" fill="#fcfcfd" stroke="#cbd5e1" stroke-width="1.6"/>
+  <text x="650" y="96" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">HBMCtrl : public MemCtrl</text>
+  <text x="650" y="114" text-anchor="middle" font-size="10.5" fill="#6b7280">复用基类调度逻辑，两个伪通道各跑一份状态</text>
+
+  <!-- shared command bus -->
+  <rect x="364" y="128" width="572" height="34" rx="6" fill="#f1f5f9" stroke="#64748b" stroke-width="1.6"/>
+  <text x="650" y="150" text-anchor="middle" font-size="11.5" font-weight="700" fill="#334155">共享命令总线　rowBurstTicks / colBurstTicks（行/列命令分开计带宽）</text>
+
+  <!-- PC0 -->
+  <rect x="364" y="180" width="272" height="220" rx="10" fill="#eff6ff" stroke="#1f6feb" stroke-width="2"/>
+  <text x="500" y="204" text-anchor="middle" font-size="13" font-weight="700" fill="#1e3a8a">伪通道 0（PC0）</text>
+  <g font-family="ui-monospace, Menlo, monospace" font-size="11">
+    <rect x="384" y="216" width="232" height="30" rx="5" fill="#dbeafe" stroke="#1f6feb" stroke-width="1.2"/>
+    <text x="500" y="236" text-anchor="middle" fill="#1e3a8a">pc0Int = dram</text>
+    <rect x="384" y="252" width="232" height="30" rx="5" fill="#dbeafe" stroke="#1f6feb" stroke-width="1.2"/>
+    <text x="500" y="272" text-anchor="middle" fill="#1e3a8a">readQueue / writeQueue</text>
+    <rect x="384" y="288" width="232" height="30" rx="5" fill="#dbeafe" stroke="#1f6feb" stroke-width="1.2"/>
+    <text x="500" y="308" text-anchor="middle" fill="#1e3a8a">nextReqEvent · respQueue</text>
+  </g>
+  <rect x="384" y="330" width="232" height="52" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1.6"/>
+  <text x="500" y="351" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">数据总线 0（独立）</text>
+  <text x="500" y="370" text-anchor="middle" font-size="10" fill="#a16207">HBM_2000_4H_1x64</text>
+
+  <!-- PC1 -->
+  <rect x="664" y="180" width="272" height="220" rx="10" fill="#fff7ed" stroke="#ea580c" stroke-width="2"/>
+  <text x="800" y="204" text-anchor="middle" font-size="13" font-weight="700" fill="#9a3412">伪通道 1（PC1）</text>
+  <g font-family="ui-monospace, Menlo, monospace" font-size="11">
+    <rect x="684" y="216" width="232" height="30" rx="5" fill="#ffedd5" stroke="#ea580c" stroke-width="1.2"/>
+    <text x="800" y="236" text-anchor="middle" fill="#9a3412">pc1Int = dram_2</text>
+    <rect x="684" y="252" width="232" height="30" rx="5" fill="#ffedd5" stroke="#ea580c" stroke-width="1.2"/>
+    <text x="800" y="272" text-anchor="middle" fill="#9a3412">readQueue/writeQueue PC1</text>
+    <rect x="684" y="288" width="232" height="30" rx="5" fill="#ffedd5" stroke="#ea580c" stroke-width="1.2"/>
+    <text x="800" y="308" text-anchor="middle" fill="#9a3412">nextReqEventPC1 · respQueuePC1</text>
+  </g>
+  <rect x="684" y="330" width="232" height="52" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="1.6"/>
+  <text x="800" y="351" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400e">数据总线 1（独立）</text>
+  <text x="800" y="370" text-anchor="middle" font-size="10" fill="#a16207">HBM_2000_4H_1x64</text>
+
+  <!-- splitter to PC0 (bit6==0) -->
+  <path d="M 316 224 L 340 224 L 340 216" fill="none" stroke="#1f6feb" stroke-width="2.5" marker-end="url(#hReq)"/>
+  <text x="330" y="200" text-anchor="middle" font-size="10" font-weight="700" fill="#1d4ed8">=0</text>
+  <!-- splitter to PC1 (bit6==1) -->
+  <path d="M 316 246 L 664 246" fill="none" stroke="#ea580c" stroke-width="2.5" marker-end="url(#hReq)"/>
+  <text x="490" y="240" text-anchor="middle" font-size="10" font-weight="700" fill="#c2410c">bit6 = 1 → 奇数 64B 块进 PC1</text>
+
+  <text x="500" y="452" text-anchor="middle" font-size="12" font-style="italic" fill="#6b7280">相邻 cache line（相差 64B）自动分到两个伪通道 → 两条数据总线并行推数据。</text>
+</svg>
