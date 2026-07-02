@@ -6,6 +6,23 @@
 
 ---
 
+## 章节大纲
+
+每章的完整正文位于对应目录的 `README.md`，本文档为总纲与各章导读。
+
+| 章节 | 主题 | 正文 |
+|---|---|---|
+| **第零章** | gem5 仿真框架概述：事件驱动引擎、SimObject 体系、O3CPU 流水线全景 | [ch0/README.md](./ch0/README.md) |
+| **第一章** | Core：O3CPU 流水线各阶段详解（Fetch/Decode/Rename/IEW/Commit/分支预测） | [ch1/README.md](./ch1/README.md) |
+| **第二章** | Ruby 内存子系统：SLICC 协议、Cache 层级、多核共享 L2、片上网络 | [ch2/README.md](./ch2/README.md) |
+| **第三章** | Memory Models：DRAM 控制器与内存建模（DDR / HBM） | [ch3/README.md](./ch3/README.md) |
+| **第四章** | 仿真加速技术：Checkpoint、KVM、KVM↔O3 运行时切换 | [ch4/README.md](./ch4/README.md) |
+| **第五章** | TopDown 性能分析：指标获取与采样/记录机制 | [ch5/README.md](./ch5/README.md) |
+| **第六章** | 实践专题：Python 依赖、自定义 SimObject、ARM 全系统、调试方法 | [ch6/README.md](./ch6/README.md) |
+| **附录** | 编译指南、参数速查表、社区资源（见本文末尾） | 本文档 |
+
+---
+
 ## 第零章 · gem5 仿真框架概述
 
 gem5 是一个模块化的、事件驱动的全系统体系结构仿真器。本章介绍其核心抽象和运行机制，为后续各模块的深入分析提供基础。
